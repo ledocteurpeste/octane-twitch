@@ -13,3 +13,6 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
+[lints]
+workspace = true

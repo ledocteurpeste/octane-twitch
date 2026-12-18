@@ -28,6 +28,8 @@ pub type DebugFn = Arc<dyn Fn() -> String + Send + Sync>;
 pub struct State {
     pub session: Option<LiveSession>,
     pub playlist: String,
+    #[cfg(octane_webos34)]
+    segments: crate::legacy_hls::Segments,
     pub playlist_seq: u64,
     pub last_publish: Option<Instant>,
     pub last_status: Option<serde_json::Value>,
@@ -84,6 +86,8 @@ impl Proxy {
         let state = Arc::new(Mutex::new(State {
             session: None,
             playlist: String::new(),
+            #[cfg(octane_webos34)]
+            segments: crate::legacy_hls::Segments::default(),
             playlist_seq: 0,
             last_publish: None,
             last_status: None,
@@ -120,7 +124,7 @@ impl Proxy {
         std::thread::Builder::new().name("ot-http".into()).spawn(move || {
             for conn in listener.incoming() {
                 let Ok(mut stream) = conn else { continue };
-                if active.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_CLIENTS).then_some(n + 1)).is_err() {
+                if active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_CLIENTS).then_some(n + 1)).is_err() {
                     let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 }
@@ -400,6 +404,25 @@ fn serve(mut stream: TcpStream, st: &Arc<Mutex<State>>, port: u16, agent: &ureq:
             stream.flush()?;
             return Ok(());
         }
+        #[cfg(octane_webos34)]
+        if let Some(id) = path.strip_prefix("/segment/").and_then(|p| p.strip_suffix(".ts")).and_then(|p| p.parse().ok()) {
+            let source = st.lock().unwrap().segments.get(id);
+            let (status, body) = match source {
+                Some(source) => match source.mpeg_ts(agent) {
+                    Ok(data) => ("200 OK", data),
+                    Err(error) => {
+                        write_response(&mut stream, "502 Bad Gateway", "text/plain", b"", true, false)?;
+                        return Err(error);
+                    }
+                },
+                None => ("404 Not Found", vec![]),
+            };
+            write_response(&mut stream, status, "video/mp2t", &body, close, method == "HEAD")?;
+            if close {
+                return Ok(());
+            }
+            continue;
+        }
         let (status, ctype, body) = if path.starts_with("/master.m3u8") {
             // One variant, declared as the main stream's so the decoder is set up for it (the backup's 360p fits
             // inside the same envelope); until it is known, 1080p60 H.264. Twitch's 1440p is HEVC: declared as
@@ -426,7 +449,10 @@ fn serve(mut stream: TcpStream, st: &Arc<Mutex<State>>, port: u16, agent: &ureq:
             if g.playlist.is_empty() {
                 ("503 Service Unavailable", "text/plain", "starting\n".to_string())
             } else {
-                ("200 OK", "application/vnd.apple.mpegurl", g.playlist.clone())
+                let playlist = g.playlist.clone();
+                #[cfg(octane_webos34)]
+                let playlist = g.segments.rewrite(&playlist, port);
+                ("200 OK", "application/vnd.apple.mpegurl", playlist)
             }
         } else if path.starts_with("/status") {
             let g = st.lock().unwrap();
@@ -459,20 +485,24 @@ fn serve(mut stream: TcpStream, st: &Arc<Mutex<State>>, port: u16, agent: &ureq:
         } else {
             ("404 Not Found", "text/plain", "not found\n".into())
         };
-        let conn_hdr = if close { "close" } else { "keep-alive" };
-        write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
-            body.len()
-        )?;
-        if method != "HEAD" {
-            stream.write_all(body.as_bytes())?;
-        }
-        stream.flush()?;
+        write_response(&mut stream, status, ctype, body.as_bytes(), close, method == "HEAD")?;
         if close {
             return Ok(());
         }
     }
+}
+
+fn write_response(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8], close: bool, head: bool) -> std::io::Result<()> {
+    let conn_hdr = if close { "close" } else { "keep-alive" };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
+        body.len()
+    )?;
+    if !head {
+        stream.write_all(body)?;
+    }
+    stream.flush()
 }
 
 impl Proxy {

@@ -24,6 +24,8 @@ pub mod history;
 pub mod hls;
 pub mod http;
 pub mod i18n;
+#[cfg(octane_webos34)]
+mod legacy_hls;
 pub mod live;
 pub mod points;
 pub mod prefs;

@@ -79,6 +79,7 @@ def main():
     ap.add_argument("outdir")
     ap.add_argument("--suffix", default="", help="Optional filename/description suffix (e.g. debug)")
     ap.add_argument("--no-manifest", action="store_true", help="Do not write <id>.manifest.json")
+    ap.add_argument("--ffmpeg-license", type=Path)
     args = ap.parse_args()
     binary, outdir = args.binary, Path(args.outdir)
     need = dt_needed(binary)
@@ -95,6 +96,11 @@ def main():
     base = f"usr/palm/applications/{app_id}/"
     files = [(base + "appinfo.json", (PKG / "appinfo.json").read_bytes(), 0o644),
              (base + info["main"], Path(binary).read_bytes(), 0o755)]
+    if args.ffmpeg_license:
+        files.extend([
+            (base + "COPYING.FFmpeg", args.ffmpeg_license.read_bytes(), 0o644),
+            (base + "COPYING.Octane", (ROOT / "LICENSE").read_bytes(), 0o644),
+        ])
     for f in sorted(PKG.iterdir()):
         if f.name != "appinfo.json" and f.is_file():
             files.append((base + f.name, f.read_bytes(), 0o644))

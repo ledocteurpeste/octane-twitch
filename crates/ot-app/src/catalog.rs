@@ -151,7 +151,7 @@ pub static FAIL_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 fn test_fail() -> Option<anyhow::Error> {
     use std::sync::atomic::Ordering::Relaxed;
-    FAIL_LISTS.try_update(Relaxed, Relaxed, |n| n.checked_sub(1)).ok()?;
+    FAIL_LISTS.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).ok()?;
     Some(anyhow::anyhow!(if FAIL_REFUSED.load(Relaxed) { "gql: no data (test hook)" } else { "test hook: no answer" }))
 }
 

@@ -42,6 +42,8 @@ pub struct Player {
     app_id: String,
     window_id: Option<String>,
     media_id: Option<String>,
+    #[cfg(octane_webos34)]
+    plane: Option<crate::legacy_plane::Plane>,
     load_seq: u32,
     sub_tok: Option<std::ffi::c_ulong>,
     generation: u64,
@@ -87,6 +89,8 @@ impl Player {
             app_id: app_id.to_string(),
             window_id,
             media_id: None,
+            #[cfg(octane_webos34)]
+            plane: None,
             load_seq: 0,
             sub_tok: None,
             generation: 0,
@@ -214,7 +218,10 @@ impl Player {
         self.load_sent = Some(Instant::now());
         #[cfg(feature = "debug-log")]
         let hls_flag;
-        let win = self.window_id.as_deref().map(|w| format!(r#","windowId":"{w}""#)).unwrap_or_default();
+        let window_id = self.window_id.as_deref();
+        #[cfg(octane_webos34)]
+        let window_id = window_id.or_else(|| crate::legacy_plane::Plane::available().then_some("window_id_dummy"));
+        let win = window_id.map(|w| format!(r#","windowId":"{w}""#)).unwrap_or_default();
         let (uri, hls) = match &self.vod {
             Some((u, h)) => (u.clone(), *h),
             None => (format!("{}?r={seq}", self.proxy.master_url()), true),
@@ -323,6 +330,10 @@ impl Player {
 
     fn unload(&mut self) {
         self.next_seq();
+        #[cfg(octane_webos34)]
+        {
+            self.plane = None;
+        }
         if let Some(mid) = self.media_id.take() {
             let _ = self.luna.call("luna://com.webos.media/unload", &format!(r#"{{"mediaId":"{mid}"}}"#), TAG_OTHER);
         }
@@ -376,8 +387,12 @@ impl Player {
                     match v["mediaId"].as_str() {
                         Some(mid) if seq == self.load_seq && self.phase == Phase::Loading && self.media_id.is_none() => {
                             self.media_id = Some(mid.to_string());
-                            self.sub_tok = self.luna.call("luna://com.webos.media/subscribe", &format!(r#"{{"mediaId":"{mid}","subscribe":true}}"#), TAG_EVENTS_BIT | seq as u64).ok();
                             let _ = self.luna.call("luna://com.webos.media/notifyForeground", &format!(r#"{{"connectionId":"{mid}"}}"#), TAG_OTHER);
+                            self.sub_tok = self.luna.call("luna://com.webos.media/subscribe", &format!(r#"{{"mediaId":"{mid}","subscribe":true}}"#), TAG_EVENTS_BIT | seq as u64).ok();
+                            #[cfg(octane_webos34)]
+                            if self.window_id.is_none() {
+                                self.plane = crate::legacy_plane::Plane::attach(&self.app_id, mid);
+                            }
                             if self.silent {
                                 let _ = self.luna.call("luna://com.webos.media/setVolume", &format!(r#"{{"mediaId":"{mid}","volume":0}}"#), TAG_OTHER);
                             }
@@ -430,6 +445,10 @@ impl Player {
                     }
                     if let Some(vi) = v.get("videoInfo") {
                         self.video = format!("{}x{}@{}", vi["width"], vi["height"], vi["frameRate"]);
+                        #[cfg(octane_webos34)]
+                        if let (Some(plane), Some(mid)) = (&mut self.plane, &self.media_id) {
+                            plane.update(mid, vi);
+                        }
                     }
                     if v.get("playing").is_some() && self.phase == Phase::Loading {
                         self.phase = Phase::Playing;
@@ -482,6 +501,10 @@ impl Player {
                     }
                 }
             }
+        }
+        #[cfg(octane_webos34)]
+        if let Some(plane) = &mut self.plane {
+            plane.tick();
         }
     }
 }
