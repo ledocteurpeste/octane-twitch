@@ -73,14 +73,17 @@ fn wait_until_rng_ready() -> Result<(), Error> {
     if random.as_ref().err().and_then(|err| err.raw_os_error()) == Some(libc::ENOENT) {
         // This jail exposes urandom and the entropy counter, but omits random.
         extern crate std;
-        let entropy = std::fs::read_to_string("/proc/sys/kernel/random/entropy_avail")
-            .ok()
-            .and_then(|value| value.trim().parse::<u32>().ok());
-        return if entropy.is_some_and(|bits| bits >= 256) {
-            Ok(())
-        } else {
-            Err(Error::UNEXPECTED)
-        };
+        // The counter can dip while an app starts: wait for it, as polling /dev/random would.
+        for _ in 0..200 {
+            let entropy = std::fs::read_to_string("/proc/sys/kernel/random/entropy_avail")
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok());
+            if entropy.is_some_and(|bits| bits >= 256) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        return Err(Error::UNEXPECTED);
     }
     let fd = random?;
     let mut pfd = libc::pollfd {
