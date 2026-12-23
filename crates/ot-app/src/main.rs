@@ -8,7 +8,6 @@ mod catalog;
 #[allow(dead_code)]
 mod ffi;
 mod luna;
-#[cfg(octane_webos34)]
 mod legacy_plane;
 mod plane;
 mod watch;

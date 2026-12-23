@@ -1,4 +1,5 @@
-//! Attach the media-service decoder to the main display on ACB-based webOS.
+//! webOS 3/4: binds the media pipeline's picture to the main display through libAcbAPI. The sequence follows
+//! Stremio Origin's video_webos.c; LeanTube also waits for the pipeline to load before it starts.
 
 use crate::ffi::{cstr, dlopen, sym, RTLD_NOW};
 use crate::log;
@@ -52,7 +53,10 @@ impl Api {
     }
 }
 
-extern "C" fn on_state(_: c_long, _: c_long, _: c_long, _: c_long, _: c_long, _: *const c_char) {}
+extern "C" fn on_state(_: c_long, task: c_long, event: c_long, app: c_long, play: c_long, reply: *const c_char) {
+    let reply = (!reply.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(reply) }.to_string_lossy());
+    log(&format!("display: ACB reply task={task} event={event} app={app} play={play} {}", reply.unwrap_or_default()));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -91,8 +95,9 @@ impl Plane {
                 api, id, pending: None, stage: Stage::Loaded,
                 next: Instant::now() + Duration::from_millis(250),
             };
-            let bound = (api.media)(id, cstr(media_id).as_ptr());
+            // The sink type comes first: after setMediaId the TV refuses it.
             let sink = (api.sink)(id, 0);
+            let bound = (api.media)(id, cstr(media_id).as_ptr());
             let loaded = (api.state)(id, FOREGROUND, LOADED, &mut 0);
             log(&format!("display: ACB media={bound} sink={sink} loaded={loaded}"));
             (bound && loaded >= 0).then_some(plane)
